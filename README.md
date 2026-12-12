@@ -98,6 +98,18 @@ python3 -m pytest tests/
 
 The tests use an isolated state directory, real SQLite and real processes, an injected clock, and a fake `codex`.
 
+## Related projects
+
+Others have built ways for coding agents to talk to each other. If Heads Up doesn't fit, one of these may:
+
+- [agmsg](https://github.com/fujibee/agmsg): a shared local SQLite mailbox for Claude Code, Codex, Gemini CLI and other CLI agents.
+- [agent-message-queue](https://github.com/avivsinai/agent-message-queue): a CLI mailbox with typed messages such as review requests.
+- [agentmail](https://github.com/meetdave3/agentmail): one agent writes, another reviews, with a queue that holds messages for release.
+- [hcom](https://github.com/orgoj/hcom): agents message, watch and spawn each other across terminals.
+- [mcp_agent_mail](https://github.com/Dicklesworthstone/mcp_agent_mail): agent mail over MCP.
+
+Heads Up is narrower on purpose. It handles two agents and one operator, offers each message a bounded number of times and records what happened, and gives the operator pause and budget controls. It treats every message as untrusted data.
+
 ## License
 
 AGPL-3.0-or-later. See [LICENSE](LICENSE).
