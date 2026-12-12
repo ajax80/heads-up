@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 140" role="img" aria-label="Heads Up">
+  <title>Heads Up</title>
+  <g fill="#111">
+    <!-- left: bubble with its tail pointing down at the speaker -->
+    <rect x="22" y="6" width="56" height="36" rx="10"/>
+    <path d="M42 41 L50 54 L58 41 Z"/>
+    <circle cx="50" cy="74" r="13"/>
+    <path d="M18 134 V118 A32 30 0 0 1 82 118 V134 Z"/>
+    <!-- right: the reply, tail on its lower left -->
+    <rect x="114" y="10" width="62" height="40" rx="11"/>
+    <path d="M124 49 L128 60 L138 49 Z"/>
+    <circle cx="146" cy="80" r="13"/>
+    <path d="M114 134 V122 A32 28 0 0 1 178 122 V134 Z"/>
+  </g>
+  <g fill="#fff">
+    <circle cx="38" cy="24" r="4.5"/><circle cx="50" cy="24" r="4.5"/><circle cx="62" cy="24" r="4.5"/>
+    <circle cx="133" cy="30" r="4.5"/><circle cx="145" cy="30" r="4.5"/><circle cx="157" cy="30" r="4.5"/>
+  </g>
+</svg>

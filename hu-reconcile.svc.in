@@ -1,0 +1,18 @@
+# Heads Up reconciler (lease expiry, retries, closing windows, wakes) as a
+# schema-init service. Without it, every `hu` command reconciles first; only
+# deadline-driven wakes wait for the next command. Install:
+#   sed "s|@USER@|$USER|g; s|@HU@|$HOME/.local/lib/heads-up/hu.py|g" hu-reconcile.svc.in > hu-reconcile.svc
+#   sudo install -m644 hu-reconcile.svc /etc/schema-init/services/
+#   sudo schema-ctl add hu-reconcile
+name=hu-reconcile
+exec=/usr/bin/python3
+args=@HU@
+args=reconcile
+args=--daemon
+user=@USER@
+critical=0
+restart=always
+restart_sec=10
+no_new_privs=1
+private_tmp=1
+protect_home=0

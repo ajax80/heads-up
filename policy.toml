@@ -1,0 +1,12 @@
+# Heads Up policy. The operator owns this file; agents read it and never write it.
+# Missing or malformed: every send, start, claim and dispatch fails closed.
+# Both agents run as the same Unix user, so file mode does not protect it from them: that rests on agent discipline.
+paused = false
+
+[budget]
+rounds_per_thread = 5
+threads_per_day = 4
+messages_per_day = 44      # 4 threads x (opener + 5 replies each side)
+retries_per_message = 2
+concurrent_threads = 1
+timezone = "UTC"                 # civil day for the daily budgets (IANA name)
