@@ -6,11 +6,13 @@
 import contextlib
 import ctypes
 import datetime
+import errno
 import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import select
 import shlex
@@ -686,12 +688,23 @@ def inotify(folder):
     return fd
 
 
+# pidfd_open is 434 in these ABIs' syscall tables (not everywhere: Alpha uses 544, x32 adds a bit).
+PIDFD_OPEN_NR = {"x86_64": 434, "aarch64": 434, "armv7l": 434, "armv6l": 434, "i686": 434, "i386": 434, "riscv64": 434}
+
+
 def pidfd_open(pid):
-    # Some Python builds (e.g. python-build-standalone) lack os.pidfd_open; the syscall is
-    # number 434 on every Linux architecture since 5.3.
+    # Some Python builds (python-build-standalone) lack os.pidfd_open. Then libc's wrapper
+    # (glibc 2.36+), then the raw syscall only on ABIs whose number is verified.
     if hasattr(os, "pidfd_open"):
         return os.pidfd_open(pid)
-    fd = ctypes.CDLL(None, use_errno=True).syscall(434, pid, 0)
+    libc = ctypes.CDLL(None, use_errno=True)
+    if hasattr(libc, "pidfd_open"):
+        fd = libc.pidfd_open(pid, 0)
+    else:
+        nr = PIDFD_OPEN_NR.get(platform.machine())
+        if nr is None or ctypes.sizeof(ctypes.c_void_p) != 8 and platform.machine() in ("x86_64", "aarch64"):
+            raise OSError(errno.ENOSYS, "pidfd_open: no verified syscall number for this ABI")
+        fd = libc.syscall(nr, pid, 0)
     if fd < 0:
         e = ctypes.get_errno()
         raise OSError(e, os.strerror(e))

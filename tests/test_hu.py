@@ -1346,3 +1346,57 @@ def test_setup_filesystem_errors_are_structured(home, box):
     r = home.run("doctor", "--json")
     rec = next(c for c in json.loads(r[1])["checks"] if c["name"] == "reconciler")
     assert r[0] == 1 and rec["level"] == "FAIL" and "Traceback" not in r[2]
+
+
+PIDFD_PROBE = textwrap.dedent("""
+    import ctypes, importlib.util, json, os, select, subprocess, sys
+    spec = importlib.util.spec_from_file_location("hu", sys.argv[1])
+    hu = importlib.util.module_from_spec(spec); spec.loader.exec_module(hu)
+    if hasattr(os, "pidfd_open"):
+        del os.pidfd_open
+    mode, machine = sys.argv[2], sys.argv[3]
+    calls = []
+    real = ctypes.CDLL(None, use_errno=True)
+    class Libc:
+        def syscall(self, *a):
+            calls.append("syscall")
+            return real.syscall(*a)
+        def __getattr__(self, name):
+            if name == "pidfd_open" and mode == "libc":
+                calls.append("libc")
+                return real.pidfd_open
+            if name == "pidfd_open":
+                raise AttributeError(name)
+            return getattr(real, name)
+    hu.ctypes.CDLL = lambda *a, **k: Libc()
+    hu.platform.machine = lambda: machine
+    child = subprocess.Popen(["sleep", "0.3"])
+    try:
+        fd = hu.pidfd_open(child.pid)
+        woke = bool(select.select([fd], [], [], 5)[0])
+        out = {"woke": woke}
+    except OSError as e:
+        out = {"errno": e.errno}
+    child.wait()
+    try:
+        hu.pidfd_open(0)
+    except OSError as e:
+        out["zero"] = e.errno
+    print(json.dumps({**out, "calls": calls}))
+""")
+
+
+@pytest.mark.skipif(os.uname().machine != "x86_64", reason="fallback probe runs the real x86_64 syscall")
+@pytest.mark.parametrize("mode,machine,want", [
+    ("libc", "x86_64", {"woke": True, "zero": 22, "calls": ["libc"] * 4}),   # hasattr + call, twice
+    ("raw", "x86_64", {"woke": True, "zero": 22, "calls": ["syscall", "syscall"]}),
+    ("raw", "alpha", {"errno": 38, "zero": 38, "calls": []}),
+    ("raw", "mips64", {"errno": 38, "zero": 38, "calls": []}),
+])
+def test_pidfd_open_fallbacks(mode, machine, want):
+    import ctypes
+    if mode == "libc" and not hasattr(ctypes.CDLL(None), "pidfd_open"):
+        pytest.skip("libc has no pidfd_open")
+    r = subprocess.run([PY, "-c", PIDFD_PROBE, HU, mode, machine], capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == want
