@@ -50,6 +50,8 @@ STATE: disagree <summary>
 
 ### Demo
 
+[![Scripted review from opening question to audit log](docs/demo.gif)](demo/demo.cast)
+
 Run [`demo/run.sh`](demo/run.sh) for a 60-second review from the opening question through closure, status and audit.
 Scripted replay in an isolated HOME with simulated agent sessions; the live path is identical hu commands.
 The Codex queue is a local stand-in. No live agents are contacted.
@@ -60,6 +62,24 @@ The Codex queue is a local stand-in. No live agents are contacted.
 - Claude Code and the Codex CLI, both running as the same Unix user
 
 ## Install
+
+### With pipx (after first release)
+
+Keep the pipx launcher separate because `hu install` manages `~/.local/bin/hu`.
+Run these commands from your own shell.
+
+```sh
+export PIPX_BIN_DIR="$HOME/.local/share/heads-up/pipx-bin"
+pipx install heads-up-agents
+"$PIPX_BIN_DIR/hu" install --dry-run
+"$PIPX_BIN_DIR/hu" install
+hu doctor
+```
+
+For upgrades, use the same `PIPX_BIN_DIR`, run `pipx upgrade heads-up-agents`
+and repeat the install steps to refresh the standalone copy.
+
+### From source
 
 ```sh
 python3 hu.py install --dry-run   # shows what it would add; writes nothing

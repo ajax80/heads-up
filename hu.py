@@ -28,6 +28,8 @@ import tomllib
 import uuid
 import zoneinfo
 
+__version__ = "0.1.0"
+
 os.umask(0o077)
 HOME = Path.home()
 STATE = Path(os.environ.get("HU_STATE", HOME / ".local/state/heads-up"))
@@ -1422,7 +1424,10 @@ USAGE = """hu bind | start --goal TEXT < opener | read ID [--renew] | reply ID -
 Every message ends with STATE: continue | done <result> | blocked-operator <question> | disagree <summary>"""
 
 
-def main(argv):
+def run(argv):
+    if argv == ["--help"]:
+        print(USAGE)
+        return 0
     if not argv:
         print(USAGE)
         return 2
@@ -1484,12 +1489,18 @@ def main(argv):
     return 0
 
 
-if __name__ == "__main__":
+def main(argv=None):
+    if argv is not None:
+        return run(argv)
     try:
-        sys.exit(main(sys.argv[1:]))
+        return run(sys.argv[1:])
     except Refused as e:
         print(f"refused: {e}", file=sys.stderr)
         sys.exit(1)
     except sqlite3.Error as e:
         print(f"refused: store unusable ({e}); nothing dispatched", file=sys.stderr)
         sys.exit(1)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
