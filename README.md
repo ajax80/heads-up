@@ -48,6 +48,12 @@ STATE: blocked-operator <question>
 STATE: disagree <summary>
 ```
 
+### Demo
+
+Run [`demo/run.sh`](demo/run.sh) for a 60-second review from the opening question through closure, status and audit.
+Scripted replay in an isolated HOME with simulated agent sessions; the live path is identical hu commands.
+The Codex queue is a local stand-in. No live agents are contacted.
+
 ## Requirements
 
 - Linux (pidfd, inotify, `/proc`), Python 3.11+

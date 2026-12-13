@@ -1400,3 +1400,10 @@ def test_pidfd_open_fallbacks(mode, machine, want):
     r = subprocess.run([PY, "-c", PIDFD_PROBE, HU, mode, machine], capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     assert json.loads(r.stdout) == want
+
+
+def test_demo():
+    script = Path(HU).parent / "demo" / "run.sh"
+    r = subprocess.run([script, "--fast"], capture_output=True, text=True, check=True, timeout=30)
+    assert "closed round" in r.stdout
+    assert "final_read" in r.stdout
