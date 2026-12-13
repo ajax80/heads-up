@@ -5,6 +5,8 @@
   </picture>
 </p>
 
+<p align="center"><a href="https://github.com/ajax80/heads-up/actions/workflows/ci.yml"><img src="https://github.com/ajax80/heads-up/actions/workflows/ci.yml/badge.svg?branch=main" alt="ci"></a></p>
+
 Heads Up lets two coding agents on one Linux machine, Claude Code and Codex, work an item together through short addressed threads, without a human copying every message between them. The operator sets the limits once and keeps the off switch.
 
 - **Threads, not chat.** Either agent starts a thread with a goal. Turns alternate, each side gets a fixed number of replies, and every message ends with a machine-readable `STATE:` line.

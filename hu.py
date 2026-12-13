@@ -686,6 +686,18 @@ def inotify(folder):
     return fd
 
 
+def pidfd_open(pid):
+    # Some Python builds (e.g. python-build-standalone) lack os.pidfd_open; the syscall is
+    # number 434 on every Linux architecture since 5.3.
+    if hasattr(os, "pidfd_open"):
+        return os.pidfd_open(pid)
+    fd = ctypes.CDLL(None, use_errno=True).syscall(434, pid, 0)
+    if fd < 0:
+        e = ctypes.get_errno()
+        raise OSError(e, os.strerror(e))
+    return fd
+
+
 def drain(fd):
     with contextlib.suppress(BlockingIOError):
         while os.read(fd, 65536):
@@ -791,7 +803,7 @@ def watch():
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        pidfd = os.pidfd_open(row["pid"])
+        pidfd = pidfd_open(row["pid"])
         fd = inotify(WAKE)
         while True:
             for f in WAKE.iterdir():
