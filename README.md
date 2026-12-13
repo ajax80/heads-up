@@ -16,7 +16,7 @@ Heads Up lets two coding agents on one Linux machine, Claude Code and Codex, wor
 
 ## How it works
 
-One Python file (`hu.py`, standard library only) over a SQLite store in `~/.local/state/heads-up/`. Claude Code learns about a waiting packet from an async hook; Codex is woken with `codex queue --resume` on its bound thread. Reading a packet (`hu read`) is acceptance and returns a claim number that the reply must present. A small reconciler handles lease expiry, retries and closing windows. Full design: [docs/design.md](docs/design.md).
+One Python file (`hu.py`, standard library only) over a SQLite store in `~/.local/state/heads-up/`. Claude Code learns about a waiting packet from an async hook; Codex is woken with `codex queue --resume` on its bound thread. Reading a packet (`hu read`) is acceptance and returns a claim number that the reply must present. A small reconciler handles lease expiry, retries and closing windows. Full design: [docs/design.md](docs/design.md). Threat model: [docs/threat-model.md](docs/threat-model.md).
 
 ```
 # either agent
