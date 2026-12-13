@@ -1,3 +1,4 @@
+import datetime
 import json
 import os
 from pathlib import Path
@@ -974,3 +975,373 @@ def test_s1_03_pause_during_resume_wins(box):
     lock.close()
     assert r.wait(timeout=10) == 0
     assert (box.state / "PAUSED").exists()
+
+
+# ---------------- install / doctor ----------------
+
+REPO_POLICY = (Path(HU).parent / "policy.toml").read_bytes()
+SECRET = "SENTINEL-sk-9f3a"
+
+
+class Home:
+    def __init__(self, box):
+        self.box = box
+        self.home = box.tmp / "home"
+        (self.home / ".claude").mkdir(parents=True)
+        (self.home / ".codex").mkdir()
+        self.claude = self.home / ".claude/settings.json"
+        self.codex = self.home / ".codex/hooks.json"
+        self.lib = self.home / ".local/lib/heads-up/hu.py"
+        self.bin = self.home / ".local/bin/hu"
+        self.policy = self.home / ".config/heads-up/policy.toml"
+        self.state = self.home / ".local/state/heads-up"
+
+    def env(self, **extra):
+        return self.box.env(HOME=str(self.home), HU_POLICY=str(self.policy), HU_STATE=str(self.state),
+                            PATH=f"{self.home}/.local/bin:/usr/bin:/bin", **extra)
+
+    def run(self, *args, exe=HU, **extra):
+        r = subprocess.run([PY, exe, *args], env=self.env(**extra), capture_output=True, text=True, timeout=60)
+        return r.returncode, r.stdout, r.stderr
+
+    def tree(self):
+        return {str(p.relative_to(self.box.tmp)): (p.read_bytes() if p.is_file() and not p.is_symlink() else None)
+                for p in sorted(self.box.tmp.rglob("*"))}
+
+    def hooks(self, path):
+        return json.loads(path.read_text())["hooks"]
+
+
+@pytest.fixture
+def home(box):
+    return Home(box)
+
+
+def cmd(home, *args):
+    return " ".join([str(home.bin), *args])
+
+
+def test_setup_clean_home_dry_run_and_doctor_create_nothing(home):
+    before = home.tree()
+    out = ok(home.run("install", "--dry-run"))
+    assert "would install" in out and "dry run: nothing written" in out
+    r = home.run("doctor")
+    assert r[0] == 1 and "FAIL path" in r[1] and "not initialized" in r[1]
+    assert home.tree() == before
+
+
+def test_setup_install_fresh_then_noop(home):
+    out = ok(home.run("install"))
+    assert home.lib.read_bytes() == Path(HU).read_bytes() and os.access(home.lib, os.X_OK)
+    assert home.bin.resolve() == home.lib.resolve()
+    assert home.policy.read_bytes() == REPO_POLICY
+    c = home.hooks(home.claude)
+    assert c["Stop"] == [{"hooks": [{"type": "command", "command": cmd(home, "watch"), "asyncRewake": True, "timeout": 86400}]}]
+    assert c["PostToolUse"][0]["hooks"][0]["command"] == cmd(home, "pointer", "--agent", "claude")
+    x = home.hooks(home.codex)
+    assert x["UserPromptSubmit"][0]["hooks"][0]["command"] == cmd(home, "pointer", "--agent", "codex", "--plain")
+    assert "trust the new hooks" in out and "AGENTS.md" in out
+    before = home.tree()
+    assert "nothing to do" in ok(home.run("install"))
+    assert home.tree() == before
+    d = json.loads(home.run("doctor", "--json")[1])
+    assert d["ok"] and {c["name"]: c["level"] for c in d["checks"]}["hooks.claude"] == "PASS"
+
+
+def test_setup_merge_keeps_unrelated_and_backs_up(home):
+    orig = json.dumps({"env": {"TOKEN": SECRET}, "model": "x", "hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": f"notify {SECRET}"}]}],
+        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "guard"}]}]}})
+    home.claude.write_text(orig)
+    home.claude.chmod(0o640)
+    out = ok(home.run("install", "--no-codex"))
+    assert SECRET not in out
+    data = json.loads(home.claude.read_text())
+    assert list(data) == ["env", "model", "hooks"] and data["env"]["TOKEN"] == SECRET
+    assert data["hooks"]["Stop"][0]["hooks"][0]["command"] == f"notify {SECRET}"
+    assert data["hooks"]["Stop"][1]["hooks"][0]["command"] == cmd(home, "watch")
+    assert data["hooks"]["PreToolUse"] == json.loads(orig)["hooks"]["PreToolUse"]
+    assert oct(home.claude.stat().st_mode & 0o777) == "0o640"
+    (bak,) = home.claude.parent.glob("settings.json.hu-bak-*")
+    assert bak.read_text() == orig and bak.stat().st_mode & 0o777 == 0o600
+    assert not home.codex.exists()
+
+
+def test_setup_malformed_second_file_writes_nothing(home):
+    home.claude.write_text('{"hooks": {}}')
+    home.codex.write_text('{"hooks": {"Stop": [}')
+    before = home.tree()
+    refused(home.run("install"), "not valid JSON")
+    home.codex.write_text('{"a": 1, "a": 2}')
+    refused(home.run("install"), "duplicate key")
+    home.codex.write_text('{"hooks": {"Stop": {"bad": 1}}}')
+    refused(home.run("install"), "hooks.Stop is not a list")
+    home.codex.write_text('{"hooks": {"Stop": [}')
+    assert home.tree() == before
+
+
+def test_setup_dry_run_shows_no_secrets(home):
+    home.claude.write_text(json.dumps({"apiKey": SECRET, "hooks": {
+        "Stop": [{"hooks": [{"type": "command", "command": f"X={SECRET} hu watch"}]}]}}))
+    r = home.run("install", "--dry-run")
+    assert r[0] == 1 and "hu inside a shell command" in r[2]
+    assert SECRET not in r[1] + r[2]
+    r = home.run("doctor")
+    assert SECRET not in r[1] + r[2]
+
+
+@pytest.mark.parametrize("event,hook,matcher,why", [
+    ("PostToolUse", {"command": "hu pointer --agent claude --plain", "timeout": 5}, None, "stale or different hu variant"),
+    ("PostToolUse", {"command": "hu pointer --agent codex", "timeout": 5}, None, "stale or different hu variant"),
+    ("Stop", {"command": "hu watch", "timeout": 600, "asyncRewake": True}, None, "timeout differs"),
+    ("Stop", {"command": "hu watch", "timeout": 86400}, None, "asyncRewake differs"),
+    ("PostToolUse", {"command": "hu pointer --agent claude", "timeout": 5}, "Bash", "restrictive matcher"),
+    ("Stop", {"command": "/opt/old/hu watch", "asyncRewake": True, "timeout": 86400}, None, "not the installed"),
+    ("PreToolUse", {"command": "hu watch"}, None, "event hu does not use"),
+    ("Stop", {"command": "bash -c 'hu watch'"}, None, "hu inside a shell command"),
+])
+def test_setup_stale_variants_conflict(home, event, hook, matcher, why):
+    group = {"hooks": [{"type": "command", **hook}]}
+    if matcher:
+        group["matcher"] = matcher
+    home.claude.write_text(json.dumps({"hooks": {event: [group]}}))
+    before = home.tree()
+    r = home.run("install")
+    assert r[0] == 1 and why in r[2] and "nothing written" in r[2], r
+    assert home.tree() == before
+    r = home.run("doctor", "--json")
+    d = json.loads(r[1])
+    assert r[0] == 1 and not d["ok"] and any(why in c["detail"] for c in d["checks"])
+
+
+def test_setup_duplicate_hook_conflicts(home):
+    ok(home.run("install"))
+    data = json.loads(home.claude.read_text())
+    data["hooks"]["Stop"].append(data["hooks"]["Stop"][0])
+    home.claude.write_text(json.dumps(data))
+    refused(home.run("install"), "appears 2 times")
+
+
+def test_setup_bare_hu_on_path_counts_as_installed(home):
+    ok(home.run("install", "--no-claude", "--no-codex"))
+    home.claude.write_text(json.dumps({"hooks": {
+        ev: [{"hooks": [{"type": "command", "command": c, **x}]}] for ev, c, x in [
+            ("SessionStart", "hu watch", {"asyncRewake": True, "timeout": 86400}),
+            ("UserPromptSubmit", "hu watch", {"asyncRewake": True, "timeout": 86400}),
+            ("Stop", "hu watch", {"asyncRewake": True, "timeout": 86400}),
+            ("PostToolUse", "hu pointer --agent claude", {"timeout": 5})]}}))
+    before = home.claude.read_bytes()
+    assert "nothing to do" in ok(home.run("install", "--no-codex"))
+    assert home.claude.read_bytes() == before
+
+
+def test_setup_concurrent_edit_aborts(home):
+    home.claude.write_text('{"hooks": {}}')
+    script = textwrap.dedent(f"""
+        import importlib.util, sys
+        spec = importlib.util.spec_from_file_location("hu", {HU!r})
+        hu = importlib.util.module_from_spec(spec); spec.loader.exec_module(hu)
+        real = hu.backup
+        def racing(path, raw):
+            b = real(path, raw)
+            path.write_text('{{"hooks": {{}}, "edited": true}}')
+            return b
+        hu.backup = racing
+        try:
+            sys.exit(hu.main(sys.argv[1:]))
+        except hu.Refused as e:
+            print(e, file=sys.stderr); sys.exit(1)
+    """)
+    r = subprocess.run([PY, "-c", script, "install", "--no-codex"], env=home.env(), capture_output=True, text=True)
+    assert r.returncode == 1 and "changed while hu install ran" in r.stderr and "backup " in r.stderr
+    assert json.loads(home.claude.read_text()) == {"hooks": {}, "edited": True}
+
+
+def test_setup_backup_name_collision(home, box):
+    home.claude.write_text('{"hooks": {}}')
+    stamp = datetime.datetime.fromtimestamp(box.wall, datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    taken = home.claude.with_name(f"settings.json.hu-bak-{stamp}")
+    taken.write_text("older backup")
+    out = ok(home.run("install", "--no-codex"))
+    assert taken.read_text() == "older backup"
+    assert home.claude.with_name(f"settings.json.hu-bak-{stamp}.1").read_text() == '{"hooks": {}}'
+    assert f"{stamp}.1" in out
+
+
+def test_setup_installed_copy_repairs_bin_link(home):
+    ok(home.run("install"))
+    home.bin.unlink()
+    lib_mtime = home.lib.stat().st_mtime_ns
+    out = ok(home.run("install", exe=str(home.lib)))
+    assert home.bin.resolve() == home.lib.resolve() and home.lib.stat().st_mtime_ns == lib_mtime
+    assert f"linked {home.bin}" in out
+
+
+def test_setup_refuses_unrelated_executables(home):
+    home.bin.parent.mkdir(parents=True)
+    home.bin.write_text("#!/bin/sh\necho other hu\n")
+    refused(home.run("install"), "is not a link")
+    home.bin.unlink()
+    home.bin.symlink_to("/usr/bin/true")
+    refused(home.run("install"), "links to /usr/bin/true")
+    home.bin.unlink()
+    home.lib.parent.mkdir(parents=True)
+    home.lib.write_text("#!/bin/sh\nsomething else\n")
+    refused(home.run("install"), "not a hu copy")
+    assert home.lib.read_text() == "#!/bin/sh\nsomething else\n"
+
+
+def test_setup_skipped_clients(home):
+    out = ok(home.run("install", "--no-codex"))
+    assert "codex: skipped (--no-codex)" in out and not home.codex.exists()
+    (home.home / ".codex").rmdir()
+    out = ok(home.run("install"))
+    assert ".codex not found; skipped" in out
+    d = json.loads(home.run("doctor", "--json")[1])
+    assert {c["name"]: c["level"] for c in d["checks"]}["hooks.codex"] == "NOTE"
+
+
+def test_setup_symlinked_and_aliased_settings(home):
+    real = home.home / "dotfiles-settings.json"
+    real.write_text('{"hooks": {}}')
+    home.claude.symlink_to(real)
+    ok(home.run("install", "--no-codex"))
+    assert home.claude.is_symlink() and "Stop" in json.loads(real.read_text())["hooks"]
+    refused(home.run("install", "--codex-hooks", str(real)), "are the same file")
+
+
+def test_setup_agent_writes_refused_reads_allowed(home):
+    refused(home.run("install", CODEX_THREAD_ID="t"), "operator only")
+    refused(home.run("install", CLAUDECODE="1"), "operator only")
+    ok(home.run("install", "--dry-run", CODEX_THREAD_ID="t"))
+    assert home.run("doctor", CODEX_THREAD_ID="t")[0] in (0, 1)
+    assert not home.lib.exists() and not home.claude.exists()
+
+
+def test_setup_doctor_json_contract_and_no_writes_on_live_store(home, box):
+    ok(home.run("install"))
+    p = box.claude_agent("h1", "sess-h")
+    p.stdin.write(json.dumps({"argv": [PY, HU, "bind"], "stdin": "",
+                              "env": home.env(CLAUDE_CODE_SESSION_ID="sess-h", CLAUDECODE="1")}) + "\n")
+    p.stdin.flush()
+    assert json.loads(p.stdout.readline())[0] == 0
+    before = home.tree()
+    r = home.run("doctor", "--json")
+    d = json.loads(r[1])
+    assert home.tree() == before
+    assert r[0] == 0 and d["ok"] is True
+    assert all(set(c) == {"name", "level", "detail", "fix"} and c["level"] in ("PASS", "NOTE", "WARN", "FAIL")
+               for c in d["checks"])
+    levels = {c["name"]: c["level"] for c in d["checks"]}
+    assert levels["binding.claude"] == "PASS" and levels["binding.codex"] == "WARN" and levels["reconciler"] == "WARN"
+    home.policy.write_text("broken")
+    r = home.run("doctor", "--json")
+    assert r[0] == 1 and {c["name"]: c["level"] for c in json.loads(r[1])["checks"]}["policy"] == "FAIL"
+
+
+def test_setup_doctor_schema_gap_and_corrupt_store(home):
+    home.state.mkdir(parents=True, mode=0o700)
+    db = sqlite3.connect(home.state / "hu.sqlite3")
+    db.execute("CREATE TABLE identities(agent TEXT)")
+    db.commit()
+    db.close()
+    (home.state / "hu.sqlite3").chmod(0o600)
+    d = json.loads(home.run("doctor", "--json")[1])
+    store = next(c for c in d["checks"] if c["name"] == "store")
+    assert store["level"] == "FAIL" and "identities.session" in store["detail"] and "table threads" in store["detail"]
+    (home.state / "hu.sqlite3").write_bytes(b"not a database" * 100)
+    store = next(c for c in json.loads(home.run("doctor", "--json")[1])["checks"] if c["name"] == "store")
+    assert store["level"] == "FAIL" and "unreadable" in store["detail"]
+
+
+@pytest.mark.parametrize("settings", [
+    {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": f"hu watch --extra {SECRET}", "asyncRewake": True, "timeout": 86400}]}]}},
+    {"hooks": {f"Ev{SECRET}": [{"hooks": [{"type": "command", "command": "hu watch"}]}]}},
+    {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "hu watch", "asyncRewake": SECRET, "timeout": SECRET}]}]}},
+    {"hooks": {"Stop": [{"hooks": [{"type": "command", "command": f"/opt/{SECRET}/hu watch", "asyncRewake": True, "timeout": 86400}]}]}},
+    {"hooks": {"Stop": [{"matcher": SECRET, "hooks": [{"type": "command", "command": "hu watch", "asyncRewake": True, "timeout": 86400}]}]}},
+    {"hooks": {f"Ev{SECRET}": {"not": "a list"}}},
+])
+def test_setup_diagnostics_never_echo_file_content(home, settings):
+    home.claude.write_text(json.dumps(settings))
+    for args in (("install", "--dry-run"), ("install",), ("doctor",), ("doctor", "--json")):
+        r = home.run(*args)
+        assert r[0] == 1 and SECRET not in r[1] + r[2] and "Traceback" not in r[2], (args, r)
+    home.claude.write_text(f'{{"{SECRET}": 1, "{SECRET}": 2}}')
+    for args in (("install", "--dry-run"), ("doctor", "--json")):
+        r = home.run(*args)
+        assert r[0] == 1 and SECRET not in r[1] + r[2] and "duplicate key" in r[1] + r[2]
+
+
+def bind_in_home(home, box, name="h1", session="sess-h"):
+    p = box.claude_agent(name, session)
+    p.stdin.write(json.dumps({"argv": [PY, HU, "bind"], "stdin": "",
+                              "env": home.env(CLAUDE_CODE_SESSION_ID=session, CLAUDECODE="1")}) + "\n")
+    p.stdin.flush()
+    assert json.loads(p.stdout.readline())[0] == 0
+
+
+def store_check(home):
+    r = home.run("doctor", "--json")
+    assert "Traceback" not in r[2]
+    return next(c for c in json.loads(r[1])["checks"] if c["name"] == "store")
+
+
+def test_setup_doctor_wal_without_shm_is_not_read(home, box):
+    bind_in_home(home, box)
+    db = str(home.state / "hu.sqlite3")
+    subprocess.run([PY, "-c", f"""
+import os, sqlite3
+db = sqlite3.connect({db!r}, isolation_level=None)
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("INSERT INTO meta VALUES('crash', '1')")
+os._exit(0)
+"""], check=True)
+    Path(db + "-shm").unlink()
+    assert Path(db + "-wal").stat().st_size > 0
+    before = home.tree()
+    c = store_check(home)
+    assert c["level"] == "WARN" and "without its -shm" in c["detail"]
+    assert home.tree() == before
+
+
+def test_setup_doctor_with_active_writer_creates_nothing(home, box):
+    bind_in_home(home, box)
+    db = str(home.state / "hu.sqlite3")
+    w = subprocess.Popen([PY, "-c", f"""
+import sqlite3, sys
+db = sqlite3.connect({db!r}, isolation_level=None)
+db.execute("PRAGMA journal_mode=WAL")
+db.execute("INSERT INTO meta VALUES('live', '1')")
+print("ready", flush=True)
+sys.stdin.read()
+"""], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        assert w.stdout.readline().strip() == "ready"
+        names = sorted(p.name for p in home.state.iterdir())
+        main, wal = Path(db).read_bytes(), Path(db + "-wal").read_bytes()
+        c = store_check(home)
+        assert c["level"] == "PASS"
+        assert sorted(p.name for p in home.state.iterdir()) == names
+        assert Path(db).read_bytes() == main and Path(db + "-wal").read_bytes() == wal
+    finally:
+        w.stdin.close()
+        w.wait()
+
+
+def test_setup_filesystem_errors_are_structured(home, box):
+    home.claude.mkdir()
+    r = home.run("doctor", "--json")
+    d = json.loads(r[1])
+    assert r[0] == 1 and "Traceback" not in r[2]
+    levels = {c["name"]: c["level"] for c in d["checks"]}
+    assert levels["hooks.claude"] == "FAIL" and "reconciler" in levels and "policy" in levels
+    r = home.run("install", "--dry-run")
+    assert r[0] == 1 and "cannot read" in r[2] and "Traceback" not in r[2]
+    bind_in_home(home, box)
+    lock = home.state / "reconciler.lock"
+    lock.touch()
+    lock.chmod(0)
+    r = home.run("doctor", "--json")
+    rec = next(c for c in json.loads(r[1])["checks"] if c["name"] == "reconciler")
+    assert r[0] == 1 and rec["level"] == "FAIL" and "Traceback" not in r[2]
