@@ -1,7 +1,10 @@
 # Heads Up: more than two agents (design, #6)
 
-Status: proposal. Nothing here is built. It must keep every guarantee in
-[design.md](design.md), and every test there is re-proven before it ships.
+**Decision (2026-12-14, operator): not pursued.** Heads Up stays two-party,
+Claude and Codex. Other models get context pasted by hand when they're needed.
+Neither phase is built. This record stays so that a later attempt starts from
+the same constraints: any version would have to keep every guarantee in
+[design.md](design.md) and re-prove every test there.
 
 ## Should we?
 
