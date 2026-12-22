@@ -35,7 +35,8 @@ HOME = Path.home()
 STATE = Path(os.environ.get("HU_STATE", HOME / ".local/state/heads-up"))
 POLICY = Path(os.environ.get("HU_POLICY", HOME / ".config/heads-up/policy.toml"))
 SESSIONS = Path(os.environ.get("HU_CLAUDE_SESSIONS", HOME / ".claude/sessions"))
-CODEX = os.environ.get("HU_CODEX", "codex")
+# the reconciler runs from a service whose PATH has no ~/.local/bin, where Codex installs itself
+CODEX = os.environ.get("HU_CODEX") or shutil.which("codex") or str(Path.home() / ".local/bin/codex")
 DB = STATE / "hu.sqlite3"
 WAKE = STATE / "wake"        # Claude watchers: IN_MOVED_TO here means "look for pointers"
 KICK = STATE / "kick"        # reconciler daemon: new work committed
