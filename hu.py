@@ -374,6 +374,10 @@ def auto_bind(agent, ev):
     if (ev.get("hook_event_name") != "UserPromptSubmit" or ev.get("agent_id") or not session
             or str(ev.get("prompt") or "").lstrip().startswith("Heads Up packet ")):
         return
+    # a tool shell faking the event: the other agent's environment, or this agent's for another session
+    own, other = ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID") if agent == "claude" else ("CODEX_THREAD_ID", "CLAUDE_CODE_SESSION_ID")
+    if os.environ.get(other) or os.environ.get(own, session) != session:
+        return
     try:
         ro = connect(readonly=True)
         row = ro and identity(ro, agent)

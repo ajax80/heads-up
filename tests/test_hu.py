@@ -1484,3 +1484,13 @@ def test_auto_bind_claude_hook_must_descend_from_the_session(box):
         env=box.env(), capture_output=True, text=True)
     assert r.returncode == 0
     assert box.q("SELECT session FROM identities WHERE agent='claude'")[0]["session"] == "sess-a"
+
+
+@pytest.mark.parametrize("env", [{"CLAUDE_CODE_SESSION_ID": "sess-a"}, {"CODEX_THREAD_ID": "codex-thread-1"}])
+def test_auto_bind_refuses_a_tool_shell_forging_the_event(box, env):
+    opened(box)
+    codex_rollout(box, NEW_CODEX)
+    subprocess.run([PY, HU, "pointer", "--agent", "codex", "--plain"], input=json.dumps(
+        {"session_id": NEW_CODEX, "hook_event_name": "UserPromptSubmit", "prompt": "hi"}),
+        env=box.env(HU_CODEX_SESSIONS=str(box.tmp / "codex-sessions"), **env), capture_output=True, text=True)
+    assert box.q("SELECT session FROM identities WHERE agent='codex'")[0]["session"] == "codex-thread-1"
