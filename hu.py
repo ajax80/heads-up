@@ -35,6 +35,7 @@ HOME = Path.home()
 STATE = Path(os.environ.get("HU_STATE", HOME / ".local/state/heads-up"))
 POLICY = Path(os.environ.get("HU_POLICY", HOME / ".config/heads-up/policy.toml"))
 SESSIONS = Path(os.environ.get("HU_CLAUDE_SESSIONS", HOME / ".claude/sessions"))
+CODEX_SESSIONS = Path(os.environ.get("HU_CODEX_SESSIONS", HOME / ".codex/sessions"))
 # the reconciler runs from a service whose PATH has no ~/.local/bin, where Codex installs itself
 CODEX = os.environ.get("HU_CODEX") or shutil.which("codex") or str(Path.home() / ".local/bin/codex")
 DB = STATE / "hu.sqlite3"
@@ -302,12 +303,8 @@ def bind(db, agent, session, pid, start):
             # /clear inside the same Claude process: same agent, new session id. Carry the
             # pinned threads forward and fence any claim the old session held.
             db.execute("UPDATE identities SET session=?, gen=? WHERE agent=?", (session, gen, agent))
-            moved = db.execute("SELECT id FROM threads WHERE claude_session=? AND claude_gen=? AND state IN (%s)"
-                               % ",".join("?" * len(LIVE_THREAD)), (row["session"], row["gen"], *LIVE_THREAD)).fetchall()
-            for t in moved:
-                db.execute("UPDATE threads SET claude_session=?, claude_gen=? WHERE id=?", (session, gen, t["id"]))
-                fence(db, t["id"], "claude")
-            event(db, "continuation", detail=f"claude {row['session']} -> {session} gen {gen}, {len(moved)} thread(s)")
+            moved = carry(db, agent, row, session, gen)
+            event(db, "continuation", detail=f"claude {row['session']} -> {session} gen {gen}, {moved} thread(s)")
             return f"continuation gen {gen}"
         if holder_alive(row):
             refuse(f"{agent} is bound to a live session ({row['session']}); the operator can `hu unbind {agent}`")
@@ -315,6 +312,92 @@ def bind(db, agent, session, pid, start):
                    (session, pid, start, gen, wall_iso(), agent))
         event(db, "bind", detail=f"{agent} {session} gen {gen} (previous holder gone; pinned threads not inherited)")
         return f"bound gen {gen}"
+
+
+def carry(db, agent, row, session, gen):
+    # Move the live threads pinned to the old holder to the new one, fencing its claims.
+    moved = db.execute(f"SELECT id FROM threads WHERE {agent}_session=? AND {agent}_gen=? AND state IN (%s)"
+                       % ",".join("?" * len(LIVE_THREAD)), (row["session"], row["gen"], *LIVE_THREAD)).fetchall()
+    for t in moved:
+        db.execute(f"UPDATE threads SET {agent}_session=?, {agent}_gen=? WHERE id=?", (session, gen, t["id"]))
+        fence(db, t["id"], agent)
+    return len(moved)
+
+
+def takeover(db, agent, session, pid, start):
+    with tx(db):
+        row = identity(db, agent)
+        if row is None:
+            db.execute("INSERT INTO identities VALUES(?,?,?,?,1,?)", (agent, session, pid, start, wall_iso()))
+            event(db, "takeover", detail=f"{agent} {session} gen 1")
+            return
+        if row["session"] == session:
+            db.execute("UPDATE identities SET pid=?, pid_start=? WHERE agent=?", (pid, start, agent))
+            return
+        gen = row["gen"] + 1
+        db.execute("UPDATE identities SET session=?, pid=?, pid_start=?, gen=?, bound=? WHERE agent=?",
+                   (session, pid, start, gen, wall_iso(), agent))
+        moved = carry(db, agent, row, session, gen)
+        event(db, "takeover", detail=f"{agent} {row['session']} -> {session} gen {gen}, {moved} thread(s)")
+
+
+def codex_interactive(session):
+    # Only a session the operator opened (TUI or IDE), never a subagent or `codex exec`.
+    if not re.fullmatch(r"[0-9a-f-]{8,64}", session):
+        return False
+    for f in CODEX_SESSIONS.glob(f"*/*/*/rollout-*-{session}.jsonl"):
+        try:
+            with f.open() as fh:
+                meta = json.loads(fh.readline()).get("payload", {})
+        except (OSError, ValueError):
+            continue
+        return (meta.get("id") == session and meta.get("source") in ("cli", "vscode")
+                and meta.get("thread_source", "user") == "user")
+    return False
+
+
+def claude_holder(session):
+    pid = os.getppid()
+    while pid > 1:
+        s = claude_session(pid)
+        if s and s.get("sessionId") == session:
+            start = starttime(pid)
+            return (pid, start) if start else None
+        pid = ppid(pid)
+    return None
+
+
+def auto_bind(agent, ev):
+    # The session the operator types in is the agent: a prompt in a new interactive session
+    # takes the binding and its live threads. A wake is hu's own text, not the operator.
+    session = ev.get("session_id")
+    if (ev.get("hook_event_name") != "UserPromptSubmit" or ev.get("agent_id") or not session
+            or str(ev.get("prompt") or "").lstrip().startswith("Heads Up packet ")):
+        return
+    try:
+        ro = connect(readonly=True)
+        row = ro and identity(ro, agent)
+        if ro:
+            ro.close()
+    except sqlite3.Error:
+        return
+    if agent == "claude":
+        holder = claude_holder(session)
+        if not holder or (row and row["session"] == session and (row["pid"], row["pid_start"]) == holder):
+            return
+    else:
+        if (row and row["session"] == session) or not codex_interactive(session):
+            return
+        holder = (None, None)
+    try:
+        db = connect(timeout=HOOK_DB_TIMEOUT)
+        try:
+            takeover(db, agent, session, *holder)
+        finally:
+            db.close()
+    except (sqlite3.Error, Refused):
+        return
+    kick()
 
 
 def fence(db, thread, agent):
@@ -787,6 +870,8 @@ def hook_pointer(agent, fmt):
         return
     if ev.get("agent_id") or not ev.get("session_id"):
         return
+    if agent in OTHER:
+        auto_bind(agent, ev)
     rows = unshown(pointers(agent, ev["session_id"]), ev["session_id"])
     if not rows:
         return
@@ -807,6 +892,7 @@ def watch():
     session = ev.get("session_id")
     if ev.get("agent_id") or not session:
         return
+    auto_bind("claude", ev)
     try:
         db = connect(readonly=True)
         row = db and identity(db, "claude")

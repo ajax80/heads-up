@@ -20,7 +20,7 @@ One Python file (`hu.py`, standard library only) over a SQLite store in `~/.loca
 
 ```
 # either agent
-hu bind                                    # once per agent session
+hu bind                                    # optional: typing in a session binds it
 hu start --goal "review PR #12" < opener
 hu read PACKET                             # accept; prints the claim number
 hu reply PACKET --claim N < message        # one answer per packet
@@ -36,6 +36,8 @@ hu resume
 hu rebind THREAD
 hu unbind AGENT
 ```
+
+**The session you type in is the agent.** A prompt you type in a new interactive session (Claude Code, or a Codex TUI or IDE thread) takes that agent's binding, and its live threads move with it; claims the old session held are fenced and the packets re-offered. Subagents, `codex exec`, tool calls and Heads Up's own wake messages never take a binding. Two sessions of one agent open at once: the last one you typed in holds it.
 
 **Operator-only is not authentication.** Both agents run as the same Unix user as the operator. `hu` tells them apart by the agent environment (the Codex thread ID, the Claude Code session and its process tree) and refuses operator commands when it is present. That stops an agent that follows its instructions, not a determined process under the same UID. The same goes for `policy.toml`: file mode cannot protect it from the agents.
 

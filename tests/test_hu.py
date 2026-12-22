@@ -1407,3 +1407,80 @@ def test_demo():
     r = subprocess.run([script, "--fast"], capture_output=True, text=True, check=True, timeout=30)
     assert "closed round" in r.stdout
     assert "final_read" in r.stdout
+
+
+# ---------------- auto-bind: the session the operator types in takes over ----------------
+
+NEW_CODEX = "01a2beef-0000-7000-8000-000000000001"
+
+
+def codex_rollout(box, session, source="cli", thread_source="user"):
+    d = box.tmp / "codex-sessions/2026/12/21"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / f"rollout-2026-12-21T19-33-49-{session}.jsonl").write_text(json.dumps(
+        {"type": "session_meta", "payload": {"id": session, "source": source, "thread_source": thread_source}}) + "\n")
+
+
+def codex_hook(box, session, event="UserPromptSubmit", prompt="hi"):
+    env = box.env(HU_CODEX_SESSIONS=str(box.tmp / "codex-sessions"))
+    return subprocess.run([PY, HU, "pointer", "--agent", "codex", "--plain"], input=json.dumps(
+        {"session_id": session, "hook_event_name": event, "prompt": prompt}), env=env,
+        capture_output=True, text=True, timeout=60)
+
+
+def test_auto_bind_new_codex_session_takes_threads(box):
+    tid, pid = opened(box)
+    ok(box.claude("reconcile"))
+    assert box.q("SELECT state FROM packets WHERE id=?", pid)[0]["state"] == "offered"
+    codex_rollout(box, NEW_CODEX)
+    assert codex_hook(box, NEW_CODEX).returncode == 0
+    row = box.q("SELECT session, gen FROM identities WHERE agent='codex'")[0]
+    assert (row["session"], row["gen"]) == (NEW_CODEX, 2)
+    t = box.q("SELECT codex_session, codex_gen, state FROM threads WHERE id=?", tid)[0]
+    assert (t["codex_session"], t["codex_gen"], t["state"]) == (NEW_CODEX, 2, "open")
+    ok(box.claude("reconcile"))
+    assert NEW_CODEX in box.codex_log.read_text().splitlines()[-1]
+    assert json.loads(ok(box.codex("read", pid, thread=NEW_CODEX)))["claim"] >= 1
+    refused(box.codex("read", pid), "pinned to a different session")
+
+
+@pytest.mark.parametrize("why", ["tool", "wake", "subagent", "exec", "no-rollout", "bad-id"])
+def test_auto_bind_codex_only_for_operator_prompts(box, why):
+    opened(box)
+    session = "*" if why == "bad-id" else NEW_CODEX   # a glob must not match someone's rollout
+    if why == "bad-id":
+        codex_rollout(box, NEW_CODEX)
+    elif why == "subagent":
+        codex_rollout(box, session, thread_source="subagent")
+    elif why == "exec":
+        codex_rollout(box, session, source="exec")
+    elif why not in ("no-rollout", "bad-id"):
+        codex_rollout(box, session)
+    codex_hook(box, session, event="PostToolUse" if why == "tool" else "UserPromptSubmit",
+               prompt="Heads Up packet abc for codex (thread x, round 1)." if why == "wake" else "hi")
+    assert box.q("SELECT session FROM identities WHERE agent='codex'")[0]["session"] == "codex-thread-1"
+
+
+def test_auto_bind_new_claude_session_takes_threads(box):
+    tid, pid = opened(box, starter="codex")
+    box.claude_agent("c2", "sess-b")
+    hook = lambda name, session, event: box.claude("pointer", "--agent", "claude", name=name, stdin=json.dumps(
+        {"session_id": session, "hook_event_name": event, "prompt": "hi"}))
+    hook("c2", "sess-b", "PostToolUse")
+    assert box.q("SELECT session FROM identities WHERE agent='claude'")[0]["session"] == "sess-a"
+    hook("c2", "sess-b", "UserPromptSubmit")
+    row = box.q("SELECT session, gen FROM identities WHERE agent='claude'")[0]
+    assert (row["session"], row["gen"]) == ("sess-b", 2)
+    assert box.q("SELECT claude_session FROM threads WHERE id=?", tid)[0]["claude_session"] == "sess-b"
+    assert json.loads(ok(box.claude("read", pid, name="c2")))["claim"] >= 1
+    hook("c1", "sess-a", "PostToolUse")   # the old session working on does not take it back
+    assert box.q("SELECT session FROM identities WHERE agent='claude'")[0]["session"] == "sess-b"
+
+
+def test_auto_bind_claude_hook_must_descend_from_the_session(box):
+    opened(box, starter="codex")
+    r = subprocess.run([PY, HU, "pointer", "--agent", "claude"], input=json.dumps(
+        {"session_id": "sess-z", "hook_event_name": "UserPromptSubmit", "prompt": "hi"}),
+        env=box.env(), capture_output=True, text=True)
+    assert r.returncode == 0
+    assert box.q("SELECT session FROM identities WHERE agent='claude'")[0]["session"] == "sess-a"
